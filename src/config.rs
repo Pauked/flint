@@ -137,8 +137,20 @@ impl Default for HighlightColours {
     }
 }
 
+/// Which kind of instance this is. A demo never launches Chrome or touches
+/// the network, and pins its clock so its output repeats.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum Environment {
+    #[default]
+    Prod,
+    Demo,
+}
+
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Config {
+    #[serde(default)]
+    pub environment: Environment,
     pub output_dir: Option<String>,
     pub region: Option<String>,
     pub download_metadata: Option<bool>,
@@ -171,19 +183,49 @@ pub fn resolve_data_dir() -> Result<PathBuf> {
     Ok(fallback)
 }
 
+/// Resolve the `--config` file to an absolute path and return it with its
+/// folder, which becomes the data directory.
+pub fn locate_config_file(path: &Path) -> Result<(PathBuf, PathBuf)> {
+    let file = fs::canonicalize(path)
+        .with_context(|| format!("Config file not found: {}", path.display()))?;
+    let data_dir = file
+        .parent()
+        .context("Config file has no parent directory")?
+        .to_path_buf();
+    Ok((file, data_dir))
+}
+
 impl Config {
+    /// Load `config.toml` from the data directory; defaults if there is none.
     pub fn load(data_dir: &Path) -> Result<Self> {
         let config_path = data_dir.join("config.toml");
 
         if config_path.exists() {
-            let contents = fs::read_to_string(&config_path)
-                .with_context(|| format!("Failed to read config: {}", config_path.display()))?;
-            let config: Config =
-                toml::from_str(&contents).context("Failed to parse config file")?;
-            Ok(config)
+            Self::load_file(&config_path)
         } else {
             Ok(Self::default())
         }
+    }
+
+    /// Load a config file that must exist (the `--config` file).
+    pub fn load_file(path: &Path) -> Result<Self> {
+        let contents = fs::read_to_string(path)
+            .with_context(|| format!("Failed to read config: {}", path.display()))?;
+        Self::parse(&contents).with_context(|| format!("Failed to load config: {}", path.display()))
+    }
+
+    fn parse(contents: &str) -> Result<Self> {
+        let config: Config = toml::from_str(contents).context("Failed to parse config file")?;
+        if config.is_demo() && config.email.is_some() {
+            anyhow::bail!(
+                "a demo config can't have an [email] section: demo mode never sends email"
+            );
+        }
+        Ok(config)
+    }
+
+    pub fn is_demo(&self) -> bool {
+        self.environment == Environment::Demo
     }
 
     pub fn output_dir(&self) -> PathBuf {
@@ -354,6 +396,57 @@ mod tests {
     #[test]
     fn highlight_layout_defaults_to_quote() {
         assert_eq!(Config::default().highlight_layout(), HighlightLayout::Quote);
+    }
+
+    #[test]
+    fn environment_defaults_to_prod() -> Result<()> {
+        assert_eq!(Config::parse("")?.environment, Environment::Prod);
+        Ok(())
+    }
+
+    #[test]
+    fn reads_demo_environment() -> Result<()> {
+        assert!(Config::parse("environment = \"demo\"\n")?.is_demo());
+        Ok(())
+    }
+
+    #[test]
+    fn rejects_unknown_environment() {
+        assert!(Config::parse("environment = \"staging\"\n").is_err());
+    }
+
+    #[test]
+    fn rejects_demo_config_with_email() {
+        let toml = "environment = \"demo\"\n[email]\nto = \"you@example.com\"\nfrom = \"flint@example.com\"\nresend_api_key = \"re_test\"\n";
+        let err = Config::parse(toml).map(|_| ()).err().map(|e| e.to_string());
+        assert!(err.is_some_and(|e| e.contains("[email]")));
+    }
+
+    #[test]
+    fn allows_email_outside_demo() -> Result<()> {
+        let toml = "[email]\nto = \"you@example.com\"\nfrom = \"flint@example.com\"\nresend_api_key = \"re_test\"\n";
+        assert!(Config::parse(toml)?.email.is_some());
+        Ok(())
+    }
+
+    #[test]
+    fn locate_config_file_uses_its_folder_as_data_dir() -> Result<()> {
+        let dir = std::env::temp_dir().join(format!("flint-locate-{}", std::process::id()));
+        fs::create_dir_all(&dir)?;
+        let file = dir.join("flint.toml");
+        fs::write(&file, "")?;
+        let located = locate_config_file(&file);
+        let expected_dir = fs::canonicalize(&dir);
+        fs::remove_dir_all(&dir)?;
+        let (found, data_dir) = located?;
+        assert_eq!(data_dir, expected_dir?);
+        assert_eq!(found, data_dir.join("flint.toml"));
+        Ok(())
+    }
+
+    #[test]
+    fn locate_config_file_rejects_a_missing_file() {
+        assert!(locate_config_file(Path::new("/nonexistent/flint.toml")).is_err());
     }
 
     #[test]

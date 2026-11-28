@@ -70,7 +70,9 @@ const NOISY_CRATES: &[&str] = &[
     "cookie_store",
 ];
 
-pub fn init(verbose: u8) -> Handle {
+/// Set up console logging, plus (with `-v`) a rolling `flint.log` in
+/// `rolling_dir`, or the system temp dir when that is `None`.
+pub fn init(verbose: u8, rolling_dir: Option<&Path>) -> Handle {
     let console_level = match verbose {
         0 => LevelFilter::Info,
         1 => LevelFilter::Debug,
@@ -92,7 +94,7 @@ pub fn init(verbose: u8) -> Handle {
 
     // Add rolling file appender when verbose mode is enabled
     if verbose > 0 {
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = rolling_dir.map_or_else(std::env::temp_dir, Path::to_path_buf);
         let log_path = temp_dir.join("flint.log");
         let roller_pattern = temp_dir.join("flint_history{}.log");
 
@@ -127,8 +129,14 @@ pub fn init(verbose: u8) -> Handle {
     log4rs::init_config(config).expect("Failed to initialize logging")
 }
 
-/// Add a per-run log file appender. Returns the log file path.
-pub fn init_run_log(handle: &Handle, verbose: u8, log_dir: &Path) -> anyhow::Result<PathBuf> {
+/// Add a per-run log file appender. Returns the log file path. `rolling_dir`
+/// is the same folder that was passed to [`init`].
+pub fn init_run_log(
+    handle: &Handle,
+    verbose: u8,
+    log_dir: &Path,
+    rolling_dir: Option<&Path>,
+) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
 
     let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
@@ -163,7 +171,7 @@ pub fn init_run_log(handle: &Handle, verbose: u8, log_dir: &Path) -> anyhow::Res
     let mut root_builder = Root::builder().appender("stderr").appender("runlog");
 
     if verbose > 0 {
-        let temp_dir = std::env::temp_dir();
+        let temp_dir = rolling_dir.map_or_else(std::env::temp_dir, Path::to_path_buf);
         let rolling_path = temp_dir.join("flint.log");
         let roller_pattern = temp_dir.join("flint_history{}.log");
 

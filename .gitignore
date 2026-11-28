@@ -18,9 +18,9 @@ target
 # Implementation plan (local reference only)
 PLAN.md
 
-# Local test/archive data
-archive/
-test-output/
+# Local test/archive data (root only: demo/archive is tracked)
+/archive/
+/test-output/
 
 # Local config — master copy lives in the deploy repo
 config.toml

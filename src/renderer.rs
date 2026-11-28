@@ -1,6 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
+use chrono::NaiveDateTime;
 use tera::Tera;
 
 use crate::config::{ColourStyle, Config, HighlightColours, HighlightLayout};
@@ -19,6 +20,8 @@ pub struct RenderOptions<'a> {
     pub filename_template: Option<&'a str>,
     pub layout: HighlightLayout,
     pub colours: HighlightColours,
+    /// Time written as `flint-last-sync-date`; `None` means now. Pinned in demo mode.
+    pub sync_time: Option<NaiveDateTime>,
 }
 
 impl<'a> RenderOptions<'a> {
@@ -30,7 +33,14 @@ impl<'a> RenderOptions<'a> {
             filename_template: templates.and_then(|t| t.filename_template.as_deref()),
             layout: config.highlight_layout(),
             colours: config.highlight_colours(),
+            sync_time: config.is_demo().then_some(crate::demo::DEMO_TIME),
         }
+    }
+
+    /// The sync time to record: the pinned one, else the local time now.
+    pub fn sync_time(&self) -> NaiveDateTime {
+        self.sync_time
+            .unwrap_or_else(|| chrono::Local::now().naive_local())
     }
 
     /// The highlight template: the configured one, else the layout's built-in.
@@ -49,7 +59,11 @@ fn escape_yaml(s: &str) -> String {
 }
 
 /// Render the Obsidian properties block for a book.
-pub fn render_frontmatter(book: &Book, highlights_count: usize) -> String {
+pub fn render_frontmatter(
+    book: &Book,
+    highlights_count: usize,
+    sync_time: NaiveDateTime,
+) -> String {
     let mut fm = String::from("---\n");
 
     fm.push_str(&format!("kindle-book-id: '{}'\n", book.id));
@@ -89,8 +103,8 @@ pub fn render_frontmatter(book: &Book, highlights_count: usize) -> String {
 
     fm.push_str(&format!("kindle-highlights-count: {highlights_count}\n"));
 
-    let now = chrono::Local::now().format("%Y-%m-%dT%H:%M");
-    fm.push_str(&format!("flint-last-sync-date: '{now}'\n"));
+    let synced = sync_time.format("%Y-%m-%dT%H:%M");
+    fm.push_str(&format!("flint-last-sync-date: '{synced}'\n"));
     fm.push_str(&format!("flint-version: {}\n", env!("CARGO_PKG_VERSION")));
 
     fm.push_str("---\n");
@@ -379,7 +393,7 @@ pub fn build_tera(options: &RenderOptions) -> Result<Tera> {
 /// Render a complete markdown file (frontmatter + content) for a book.
 pub fn render_book_file(entry: &BookHighlights, options: &RenderOptions) -> Result<String> {
     let tera = build_tera(options)?;
-    let frontmatter = render_frontmatter(&entry.book, entry.highlights.len());
+    let frontmatter = render_frontmatter(&entry.book, entry.highlights.len(), options.sync_time());
     let content = render_file(&tera, "book.tera", "highlight.tera", entry, options.colours)?;
 
     Ok(format!("{frontmatter}{content}"))
@@ -476,7 +490,7 @@ mod tests {
 
     #[test]
     fn frontmatter_keys_are_kebab_case() {
-        let fm = render_frontmatter(&sample_book(), 10);
+        let fm = render_frontmatter(&sample_book(), 10, crate::demo::DEMO_TIME);
         let keys: Vec<&str> = fm
             .lines()
             .filter_map(|line| line.split_once(':').map(|(key, _)| key))
@@ -491,7 +505,7 @@ mod tests {
     #[test]
     fn test_render_frontmatter_flat() {
         let book = sample_book();
-        let fm = render_frontmatter(&book, 10);
+        let fm = render_frontmatter(&book, 10, crate::demo::DEMO_TIME);
         assert!(!fm.contains("kindle-sync:"));
         assert!(fm.contains("kindle-book-id: '12345'"));
         assert!(fm.contains("kindle-title: 'Test Book: A Subtitle'"));
@@ -499,7 +513,25 @@ mod tests {
         assert!(fm.contains("kindle-asin: B01TEST"));
         assert!(fm.contains("kindle-last-annotated-date: '2024-01-15'"));
         assert!(fm.contains("kindle-highlights-count: 10"));
-        assert!(fm.contains("flint-last-sync-date:"));
+        assert!(fm.contains("flint-last-sync-date: '2026-11-01T09:00'"));
+    }
+
+    #[test]
+    fn demo_config_pins_the_sync_time() {
+        let config = Config {
+            environment: crate::config::Environment::Demo,
+            ..Config::default()
+        };
+        let options = RenderOptions::from_config(&config);
+        assert_eq!(options.sync_time(), crate::demo::DEMO_TIME);
+    }
+
+    #[test]
+    fn prod_config_leaves_the_sync_time_unpinned() {
+        assert_eq!(
+            RenderOptions::from_config(&Config::default()).sync_time,
+            None
+        );
     }
 
     #[test]
@@ -664,6 +696,7 @@ mod tests {
             text: true,
             label: true,
         },
+        sync_time: None,
     };
 
     fn render_quote(highlight: &Highlight) -> Result<String> {

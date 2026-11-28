@@ -123,6 +123,9 @@ fn parse_date(date_str: &str, region: &AmazonRegion) -> Option<NaiveDate> {
                 .or_else(|_| NaiveDate::parse_from_str(date_part, "%B %d,%Y"))
                 // French: "août 30, 2022"
                 .or_else(|_| NaiveDate::parse_from_str(date_part, "%b %d, %Y"))
+                // UK (day first): "1 September 2026"
+                .or_else(|_| NaiveDate::parse_from_str(date_part, "%d %B %Y"))
+                .or_else(|_| NaiveDate::parse_from_str(date_part, "%d %b %Y"))
                 // Fallback: try the full string
                 .or_else(|_| NaiveDate::parse_from_str(trimmed, "%B %d, %Y"))
                 // ISO format
@@ -331,9 +334,10 @@ pub fn fetch_notebook_html(
 
 // ── Highlight scraping ──────────────────────────────────────────────────
 
-/// Scrape highlights for a single book, handling pagination.
+/// Scrape highlights for a single book, handling pagination. Reading from an
+/// archive needs no client; a live fetch fails without one.
 pub fn scrape_book_highlights(
-    client: &Client,
+    client: Option<&Client>,
     region: &AmazonRegion,
     book: &Book,
     use_archive: Option<&Archive>,
@@ -363,6 +367,7 @@ pub fn scrape_book_highlights(
     }
 
     // Live fetch path
+    let client = client.context("No HTTP client: live fetches need an Amazon session")?;
     let mut all_highlights = Vec::new();
     let mut content_limit_state: Option<String> = None;
     let mut token: Option<String> = None;
@@ -496,9 +501,10 @@ fn parse_highlights(document: &Html) -> Result<Vec<Highlight>> {
 
 // ── Metadata scraping ───────────────────────────────────────────────────
 
-/// Scrape optional book metadata from the Amazon product page.
+/// Scrape optional book metadata from the Amazon product page. Without an
+/// archive or a client there is nothing to read, so the metadata is empty.
 pub fn scrape_book_metadata(
-    client: &Client,
+    client: Option<&Client>,
     book: &Book,
     use_archive: Option<&Archive>,
     save_archive: Option<&Archive>,
@@ -514,6 +520,9 @@ pub fn scrape_book_metadata(
             None => return Ok(BookMetadata::default()),
         }
     } else {
+        let Some(client) = client else {
+            return Ok(BookMetadata::default());
+        };
         let url = format!("https://www.amazon.com/dp/{asin}");
         let response = client.get(&url).send();
 
@@ -844,6 +853,36 @@ mod tests {
         let region = &crate::config::REGIONS[0]; // global
         let date = parse_date("Sunday October 24, 2021", region);
         assert_eq!(date, Some(NaiveDate::from_ymd_opt(2021, 10, 24).unwrap()));
+    }
+
+    #[test]
+    fn parses_uk_day_first_date() {
+        let uk = crate::config::get_region("uk").ok();
+        let date = uk.and_then(|region| parse_date("Tuesday, 1 September 2026", region));
+        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 9, 1));
+    }
+
+    #[test]
+    fn parses_comma_after_weekday_month_first() {
+        let global = &crate::config::REGIONS[0];
+        let date = parse_date("Monday, March 11, 2024", global);
+        assert_eq!(date, NaiveDate::from_ymd_opt(2024, 3, 11));
+    }
+
+    #[test]
+    fn scrape_books_reads_uk_annotated_date() {
+        let html = r#"<div id="B0TEST0001" class="kp-notebook-library-each-book">
+            <h2 class="kp-notebook-searchable">A Book</h2>
+            <p class="kp-notebook-searchable">By: Alex Example</p>
+            <input type="hidden" value="Friday, 14 August 2026" id="kp-notebook-annotated-date-B0TEST0001">
+        </div>"#;
+        let books = crate::config::get_region("uk")
+            .and_then(|uk| scrape_books(html, uk))
+            .unwrap_or_default();
+        assert_eq!(
+            books.first().and_then(|b| b.last_annotated_date),
+            NaiveDate::from_ymd_opt(2026, 8, 14)
+        );
     }
 
     #[test]

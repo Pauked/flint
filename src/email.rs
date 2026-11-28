@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{DateTime, Local};
+use chrono::NaiveDateTime;
 use log::{debug, error, info, warn};
 use serde_json::json;
 
@@ -67,7 +67,8 @@ pub struct SyncReport {
     pub skipped_count: usize,
     pub total_highlights: usize,
     pub duration: Duration,
-    pub start_time: DateTime<Local>,
+    /// Local wall-clock time the sync started.
+    pub start_time: NaiveDateTime,
     pub books: Vec<BookSyncResult>,
     pub error: Option<String>,
     pub log_file: Option<PathBuf>,
@@ -142,7 +143,7 @@ pub fn send_sync_email(config: &EmailConfig, report: &SyncReport) -> Result<()> 
     }
 }
 
-fn generate_subject(report: &SyncReport) -> String {
+pub fn generate_subject(report: &SyncReport) -> String {
     let date = report.start_time.format("%Y-%m-%d");
 
     if report.session_expired {
@@ -159,7 +160,7 @@ fn generate_subject(report: &SyncReport) -> String {
     }
 }
 
-fn generate_html(report: &SyncReport) -> String {
+pub fn generate_html(report: &SyncReport) -> String {
     let (status_color, stats_grid_gradient, status_text) = if report.session_expired {
         (
             "#b8860b",
@@ -422,10 +423,10 @@ fn html_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use chrono::TimeZone;
-
-    fn make_time() -> DateTime<Local> {
-        Local.with_ymd_and_hms(2026, 3, 15, 10, 30, 0).unwrap()
+    fn make_time() -> NaiveDateTime {
+        chrono::NaiveDate::from_ymd_opt(2026, 3, 15)
+            .and_then(|d| d.and_hms_opt(10, 30, 0))
+            .unwrap_or_default()
     }
 
     fn make_mode() -> SyncMode {

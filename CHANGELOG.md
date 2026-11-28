@@ -2,6 +2,24 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.0] - 2026-11-28
+
+### Added
+- `--config <file>`: reads only that config, and keeps session, sync state and logs (including the `-v` log) in its folder, so a run can be fully self-contained
+- Demo mode (`environment = "demo"`): never launches Chrome or touches the network; `login`, `--email`, `--save-archive` and syncing without `--use-archive` are refused, and a demo config with `[email]` fails to load
+- Demo mode pins the sync time, so repeated demo syncs write byte-identical notes
+- `preview-email --use-archive <dir> --out <file>` (demo only): writes the sync report email for an archive sync without sending it, with the same bytes every run
+- `demo/archive/`: an invented archive of four made-up books for demos and tests
+- Integration tests that run the binary against the demo archive
+
+### Changed
+- An archive sync no longer creates an HTTP client at all, so nothing in it can reach the network
+- `run_sync` takes a `SyncRun` struct instead of ten arguments
+- `.gitignore` ignores only the root `archive/` and `test-output/` folders, so `demo/archive/` is tracked
+
+### Fixed
+- Day-first annotated dates (Amazon UK's `Tuesday, 1 September 2026`) were not parsed, so notes had no `kindle-last-annotated-date` and a plain `sync` never re-synced existing books; the next `sync` re-syncs each book once and fills the date in
+
 ## [0.3.0] - 2026-10-04
 
 **Breaking:** frontmatter keys are now kebab-case and the nested format is gone. Existing notes are not recognised: move them aside and run `sync --all` to regenerate.

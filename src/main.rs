@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod demo;
 mod email;
 mod log_config;
 mod models;
@@ -25,6 +26,11 @@ struct Cli {
     /// Enable verbose logging (-v for debug, -vv for trace)
     #[arg(short, long, action = clap::ArgAction::Count, global = true)]
     verbose: u8,
+
+    /// Config file to use. Its folder becomes the data directory (session,
+    /// sync state, logs) in place of ~/.config/flint or the binary's folder.
+    #[arg(long, global = true, value_name = "FILE")]
+    config: Option<PathBuf>,
 
     #[command(subcommand)]
     command: Commands,
@@ -110,6 +116,18 @@ enum Commands {
         #[command(subcommand)]
         action: SnippetAction,
     },
+
+    /// Write the sync report email for an archive sync to a file, without
+    /// sending it (demo mode only)
+    PreviewEmail {
+        /// Archive to sync from (into a scratch folder that is then removed)
+        #[arg(long)]
+        use_archive: PathBuf,
+
+        /// HTML file to write
+        #[arg(long)]
+        out: PathBuf,
+    },
 }
 
 #[derive(Subcommand)]
@@ -144,26 +162,57 @@ enum SnippetAction {
     },
 }
 
+/// How this run logs: the console level, and where `-v`'s rolling log goes.
+struct Logging {
+    handle: log4rs::Handle,
+    verbose: u8,
+    /// Folder for the rolling `flint.log`; `None` means the system temp dir.
+    rolling_dir: Option<PathBuf>,
+}
+
 fn main() {
     let cli = Cli::parse();
-    let log_handle = log_config::init(cli.verbose);
 
-    if let Err(e) = run(cli, &log_handle) {
+    if let Err(e) = run(cli) {
         eprintln!("\x1b[31mError: {e:?}\x1b[0m");
         std::process::exit(1);
     }
 }
 
-fn run(cli: Cli, log_handle: &log4rs::Handle) -> Result<()> {
-    if cli.verbose > 0 {
-        let log_path = std::env::temp_dir().join("flint.log");
-        debug!("Log file: {}", log_path.display());
-    }
+fn run(cli: Cli) -> Result<()> {
+    let (data_dir, config_file) = match &cli.config {
+        Some(path) => {
+            let (file, dir) = config::locate_config_file(path)?;
+            (dir, Some(file))
+        }
+        None => (
+            config::resolve_data_dir().context("Failed to resolve data directory")?,
+            None,
+        ),
+    };
 
-    let data_dir = config::resolve_data_dir().context("Failed to resolve data directory")?;
+    // With --config, everything Flint writes stays in the config's folder.
+    let rolling_dir = config_file.as_ref().map(|_| data_dir.clone());
+    let logging = Logging {
+        handle: log_config::init(cli.verbose, rolling_dir.as_deref()),
+        verbose: cli.verbose,
+        rolling_dir,
+    };
+    if cli.verbose > 0 {
+        let log_dir = logging
+            .rolling_dir
+            .clone()
+            .unwrap_or_else(std::env::temp_dir);
+        debug!("Log file: {}", log_dir.join("flint.log").display());
+    }
     debug!("Data directory: {}", data_dir.display());
 
-    let config = config::Config::load(&data_dir).context("Failed to load config")?;
+    let config = match &config_file {
+        Some(file) => config::Config::load_file(file),
+        None => config::Config::load(&data_dir),
+    }
+    .context("Failed to load config")?;
+    demo::check_command(&config, &cli.command)?;
     debug!(
         "Config loaded: region={}, output_dir={}",
         config.region_name(),
@@ -180,7 +229,7 @@ fn run(cli: Cli, log_handle: &log4rs::Handle) -> Result<()> {
             region.as_deref(),
             use_archive.as_deref(),
         ),
-        cmd @ Commands::Sync { .. } => cmd_sync(&config, &data_dir, cmd, cli.verbose, log_handle),
+        cmd @ Commands::Sync { .. } => cmd_sync(&config, &data_dir, cmd, &logging),
         Commands::Login { region } => cmd_login(&config, &data_dir, region.as_deref()),
         Commands::Logout => cmd_logout(&data_dir),
         Commands::CheckConfig => cmd_check_config(&config, &data_dir),
@@ -198,6 +247,9 @@ fn run(cli: Cli, log_handle: &log4rs::Handle) -> Result<()> {
             use_archive.as_deref(),
         ),
         Commands::Snippet { action } => cmd_snippet(&config, action),
+        Commands::PreviewEmail { use_archive, out } => {
+            cmd_preview_email(&config, &data_dir, &use_archive, &out)
+        }
     }
 }
 
@@ -283,6 +335,20 @@ fn cmd_snippet(config: &config::Config, action: SnippetAction) -> Result<()> {
         }
     }
 
+    Ok(())
+}
+
+fn cmd_preview_email(
+    config: &config::Config,
+    data_dir: &std::path::Path,
+    archive: &std::path::Path,
+    out: &std::path::Path,
+) -> Result<()> {
+    let subject = demo::preview_email(config, data_dir, archive, out)?;
+    println!(
+        "Wrote the sync report email to {} ({subject})",
+        out.display()
+    );
     Ok(())
 }
 
@@ -498,8 +564,7 @@ fn cmd_sync(
     config: &config::Config,
     data_dir: &std::path::Path,
     cmd: Commands,
-    verbose: u8,
-    log_handle: &log4rs::Handle,
+    logging: &Logging,
 ) -> Result<()> {
     let Commands::Sync {
         output_dir: output_dir_override,
@@ -527,7 +592,12 @@ fn cmd_sync(
 
     // Set up per-run log file
     let log_dir = config.log_dir(data_dir);
-    let log_file = match log_config::init_run_log(log_handle, verbose, &log_dir) {
+    let log_file = match log_config::init_run_log(
+        &logging.handle,
+        logging.verbose,
+        &log_dir,
+        logging.rolling_dir.as_deref(),
+    ) {
         Ok(path) => {
             debug!("Run log: {}", path.display());
             Some(path)
@@ -547,71 +617,34 @@ fn cmd_sync(
     let use_arc = use_archive.as_deref().map(Archive::new);
     let save_arc = save_archive.as_deref().map(Archive::new);
 
-    let sync_mode = email::SyncMode {
-        source: if use_arc.is_some() {
-            email::SyncSource::Archive
-        } else {
-            email::SyncSource::Amazon
-        },
-        save_archive: save_arc.is_some(),
+    let run = SyncRun {
+        region,
+        output_dir: &output_dir,
+        download_metadata,
+        render_options: &render_options,
+        use_arc: use_arc.as_ref(),
+        save_arc: save_arc.as_ref(),
         sync_all,
-        single_book: book.is_some(),
+        specific_asin: book.as_deref(),
     };
 
-    let sync_start_time = chrono::Local::now();
+    let sync_start_time = chrono::Local::now().naive_local();
     let sync_start = std::time::Instant::now();
 
     // Run the sync, capturing results or error for the email report
-    let sync_result = run_sync(
-        config,
-        data_dir,
-        region,
-        &output_dir,
-        download_metadata,
-        &render_options,
-        use_arc.as_ref(),
-        save_arc.as_ref(),
-        sync_all,
-        book.as_deref(),
-    );
+    let sync_result = run_sync(config, data_dir, &run);
 
     let total_elapsed = sync_start.elapsed();
 
     // Build report and send email if requested
     if let Some(ec) = email_config {
-        let report = match &sync_result {
-            Ok((synced_count, skipped_count, total_highlights, book_results)) => {
-                email::SyncReport {
-                    synced_count: *synced_count,
-                    skipped_count: *skipped_count,
-                    total_highlights: *total_highlights,
-                    duration: total_elapsed,
-                    start_time: sync_start_time,
-                    books: book_results.clone(),
-                    error: None,
-                    log_file: log_file.clone(),
-                    mode: sync_mode,
-                    session_expired: false,
-                }
-            }
-            Err(e) => {
-                let err_msg = format!("{e:#}");
-                let session_expired =
-                    err_msg.contains("session has expired") || err_msg.contains("No saved session");
-                email::SyncReport {
-                    synced_count: 0,
-                    skipped_count: 0,
-                    total_highlights: 0,
-                    duration: total_elapsed,
-                    start_time: sync_start_time,
-                    books: vec![],
-                    error: Some(err_msg),
-                    log_file: log_file.clone(),
-                    mode: sync_mode,
-                    session_expired,
-                }
-            }
-        };
+        let report = build_report(
+            &sync_result,
+            total_elapsed,
+            sync_start_time,
+            log_file.clone(),
+            run.mode(),
+        );
 
         if let Err(e) = email::send_sync_email(ec, &report) {
             warn!("Failed to send email report: {e}");
@@ -625,20 +658,95 @@ fn cmd_sync(
     sync_result.map(|_| ())
 }
 
+/// Counts and per-book results from a sync: (synced, skipped, highlights, books).
+type SyncOutcome = (usize, usize, usize, Vec<email::BookSyncResult>);
+
+/// What one sync reads, writes and renders.
+struct SyncRun<'a> {
+    region: &'static config::AmazonRegion,
+    output_dir: &'a std::path::Path,
+    download_metadata: bool,
+    render_options: &'a renderer::RenderOptions<'a>,
+    use_arc: Option<&'a Archive>,
+    save_arc: Option<&'a Archive>,
+    sync_all: bool,
+    specific_asin: Option<&'a str>,
+}
+
+impl SyncRun<'_> {
+    /// How the email report describes this run.
+    fn mode(&self) -> email::SyncMode {
+        email::SyncMode {
+            source: if self.use_arc.is_some() {
+                email::SyncSource::Archive
+            } else {
+                email::SyncSource::Amazon
+            },
+            save_archive: self.save_arc.is_some(),
+            sync_all: self.sync_all,
+            single_book: self.specific_asin.is_some(),
+        }
+    }
+}
+
+/// The sync report email's content, from a sync's outcome or its error.
+fn build_report(
+    sync_result: &Result<SyncOutcome>,
+    duration: std::time::Duration,
+    start_time: chrono::NaiveDateTime,
+    log_file: Option<PathBuf>,
+    mode: email::SyncMode,
+) -> email::SyncReport {
+    match sync_result {
+        Ok((synced_count, skipped_count, total_highlights, book_results)) => email::SyncReport {
+            synced_count: *synced_count,
+            skipped_count: *skipped_count,
+            total_highlights: *total_highlights,
+            duration,
+            start_time,
+            books: book_results.clone(),
+            error: None,
+            log_file,
+            mode,
+            session_expired: false,
+        },
+        Err(e) => {
+            let err_msg = format!("{e:#}");
+            let session_expired =
+                err_msg.contains("session has expired") || err_msg.contains("No saved session");
+            email::SyncReport {
+                synced_count: 0,
+                skipped_count: 0,
+                total_highlights: 0,
+                duration,
+                start_time,
+                books: vec![],
+                error: Some(err_msg),
+                log_file,
+                mode,
+                session_expired,
+            }
+        }
+    }
+}
+
 /// Inner sync logic, returns stats for the email report.
-#[allow(clippy::too_many_arguments)]
 fn run_sync(
     config: &config::Config,
     data_dir: &std::path::Path,
-    region: &config::AmazonRegion,
-    output_dir: &std::path::Path,
-    download_metadata: bool,
-    render_options: &renderer::RenderOptions,
-    use_arc: Option<&Archive>,
-    save_arc: Option<&Archive>,
-    sync_all: bool,
-    specific_asin: Option<&str>,
-) -> Result<(usize, usize, usize, Vec<email::BookSyncResult>)> {
+    run: &SyncRun,
+) -> Result<SyncOutcome> {
+    let &SyncRun {
+        region,
+        output_dir,
+        download_metadata,
+        render_options,
+        use_arc,
+        save_arc,
+        sync_all,
+        specific_asin,
+    } = run;
+
     // Validate session early to avoid Chrome login fallback in unattended syncs
     if use_arc.is_none() {
         auth::check_session(region, data_dir)?;
@@ -690,11 +798,11 @@ fn run_sync(
         return Ok((0, 0, 0, vec![]));
     }
 
-    // Build HTTP client for highlight/metadata fetches
-    let client = if use_arc.is_some() {
-        reqwest::blocking::Client::new()
-    } else {
-        auth::authenticate(region, data_dir)?
+    // HTTP client for highlight/metadata fetches; an archive run has none,
+    // so nothing in it can reach the network.
+    let client = match use_arc {
+        Some(_) => None,
+        None => Some(auth::authenticate(region, data_dir)?),
     };
 
     let total = books_to_process.len();
@@ -720,8 +828,9 @@ fn run_sync(
             book.author
         );
 
-        let highlights = scraper::scrape_book_highlights(&client, region, book, use_arc, save_arc)
-            .with_context(|| format!("Failed to scrape highlights for {}", book.title))?;
+        let highlights =
+            scraper::scrape_book_highlights(client.as_ref(), region, book, use_arc, save_arc)
+                .with_context(|| format!("Failed to scrape highlights for {}", book.title))?;
 
         if highlights.is_empty() {
             info!("    no highlights, skipping.");
@@ -737,7 +846,7 @@ fn run_sync(
         }
 
         let metadata = if download_metadata {
-            scraper::scrape_book_metadata(&client, book, use_arc, save_arc).ok()
+            scraper::scrape_book_metadata(client.as_ref(), book, use_arc, save_arc).ok()
         } else {
             None
         };
@@ -828,10 +937,9 @@ fn cmd_resync(
         existing.frontmatter.title, asin
     );
 
-    let client = if use_arc.is_some() {
-        reqwest::blocking::Client::new()
-    } else {
-        auth::authenticate(region, data_dir)?
+    let client = match use_arc {
+        Some(_) => None,
+        None => Some(auth::authenticate(region, data_dir)?),
     };
 
     let book = models::Book {
@@ -849,7 +957,7 @@ fn cmd_resync(
     };
 
     let highlights = scraper::scrape_book_highlights(
-        &client,
+        client.as_ref(),
         region,
         &book,
         use_arc.as_ref(),
@@ -863,7 +971,8 @@ fn cmd_resync(
     }
 
     let metadata = if config.download_metadata() {
-        scraper::scrape_book_metadata(&client, &book, use_arc.as_ref(), save_arc.as_ref()).ok()
+        scraper::scrape_book_metadata(client.as_ref(), &book, use_arc.as_ref(), save_arc.as_ref())
+            .ok()
     } else {
         None
     };

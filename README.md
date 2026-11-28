@@ -12,6 +12,10 @@ This Rust based CLI app is based on the [obsidian-kindle-plugin](https://github.
 - **Customisable templates** (Tera) for book files, highlights, and filenames
 - **Obsidian-friendly filenames** — sanitises characters that break Obsidian links
 
+![A synced book, previewed: its properties, metadata, then each highlight as a quote with its Kindle colour, location and note](docs/images/flint-note.png)
+
+*A synced note, previewed as Obsidian's reading view shows it (demo data: the book and highlights are invented).*
+
 ## Install
 
 Build from source. Requires a [Rust toolchain](https://rustup.rs) and Chrome/Chromium installed (Chrome is used for Amazon login and fetching the book list).
@@ -91,13 +95,6 @@ Re-running `sync` on existing files is safe. New highlights are inserted in the 
 Opt-in email reports via [Resend](https://resend.com). Add an `[email]` section to `config.toml`:
 
 ```toml
-highlight_layout = "quote"   # "quote" (default) or "line"
-
-[highlight_colours]
-style = "obsidian"   # "obsidian" (==🟣text==) or "painter" (<mark class="hltr-p">text</mark>)
-text = false         # colour the highlighted passage
-label = true         # colour the colour-name label
-
 [email]
 to = "you@example.com"
 from = "flint@yourdomain.com"
@@ -106,6 +103,8 @@ resend_api_key = "re_xxx..."
 
 Then pass `--email` to any sync command. The email includes sync stats, per-book details, the log file path, and the flint version. Email failures are logged as warnings and never affect the sync exit code.
 
+<img src="docs/images/flint-email.png" alt="A sync report email: four books and 13 highlights synced, then each book with its author and highlight count" width="560">
+
 ### Logging
 
 ```
@@ -113,7 +112,7 @@ flint -v sync         # debug output to console + log file
 flint -vv sync        # trace output to console + log file
 ```
 
-Verbose mode writes a rolling log file to your system temp directory (`$TMPDIR/flint.log`, 3MB, 3 rotations). The log path is printed at startup.
+Verbose mode writes a rolling log file to your system temp directory (`$TMPDIR/flint.log`, 3MB, 3 rotations), or to the config file's folder when you pass `--config`. The log path is printed at startup.
 
 Each `sync` command also creates a per-run log file in the log directory (default: `{data_dir}/logs/`). Old logs are cleaned up automatically after 30 days. Both are configurable:
 
@@ -124,10 +123,11 @@ keep_logs_days = 30
 
 ## Data directory
 
-Flint stores its config, session cookies, and sync state in a single data directory. It checks two locations in order:
+Flint stores its config, session cookies, and sync state in a single data directory. It checks, in order:
 
-1. **Binary-relative** — if `config.toml` exists next to the `flint` executable, that directory is used for all data files. This makes self-contained deployments possible (e.g. in Dropbox with shell scripts).
-2. **Fallback** — `~/.config/flint/`
+1. **`--config <file>`** — that file is the only config read, and its folder is the data directory (session, sync state, logs). Nothing touches `~/.config/flint` or the binary's folder. The file must exist.
+2. **Binary-relative** — if `config.toml` exists next to the `flint` executable, that directory is used for all data files. This makes self-contained deployments possible (e.g. in Dropbox with shell scripts).
+3. **Fallback** — `~/.config/flint/`
 
 Run with `-v` to see which data directory is active.
 
@@ -148,12 +148,9 @@ ignored_books = ["Sample Book", "Free Preview"]
 # file_template = "..."
 # highlight_template = "..."
 filename_template = "{{authors_last_names}}-{{title}}"
-
-[email]
-to = "you@example.com"
-from = "flint@yourdomain.com"
-resend_api_key = "re_xxx..."
 ```
+
+Highlight layout and colours are set here too (see [Output format](#output-format)), and `[email]` as in [Email notifications](#email-notifications).
 
 ### Filename template variables
 
@@ -175,9 +172,29 @@ resend_api_key = "re_xxx..."
 
 - `{{ publication_date | dateformat(format="%B %Y") }}` — format date strings; parses `January 1, 2020`, `2024-03-15`, and `2024` formats. Falls back to the original string if parsing fails.
 
+## Demo mode
+
+`environment = "demo"` in the config makes Flint safe to run against invented data, with no Amazon account:
+
+- It never launches Chrome and never makes a network call. `login`, `--email` and `--save-archive` are refused, and `sync`, `list` and `resync` only work with `--use-archive`.
+- A demo config with an `[email]` section fails to load.
+- The clock is pinned to 2026-11-01 09:00, so two syncs into empty folders write byte-identical notes.
+
+`demo/archive/` holds an invented archive (four made-up books, 13 highlights in all four Kindle colours, some with notes):
+
+```
+mkdir -p /tmp/flint-demo && echo 'environment = "demo"' > /tmp/flint-demo/flint.toml
+flint --config /tmp/flint-demo/flint.toml sync --use-archive demo/archive --all --output-dir /tmp/flint-demo/notes
+flint --config /tmp/flint-demo/flint.toml preview-email --use-archive demo/archive --out /tmp/flint-demo/email.html
+```
+
+The config's folder is the data directory, so keep it out of the repo.
+
+`preview-email` syncs the archive into a scratch folder (removed afterwards), builds the sync report email exactly as `--email` would, and writes its HTML instead of sending it. Its durations are fixed values and the log path is left out, so it gives the same bytes every run. It refuses to run outside demo mode.
+
 ## Output format
 
-Files are written with Obsidian-compatible YAML frontmatter (`kindle-*` properties) and block references. Highlight colours are rendered as Obsidian colour highlights by default — see [Highlight colors](#highlight-colors). Filenames are sanitized to avoid characters that break Obsidian links (`# ^ [ ] |`). Property names are kebab-case; notes written before 0.3.0 (camelCase keys or the nested `kindle-sync:` block) are not recognised, so move them aside and sync to regenerate.
+Files are written with Obsidian-compatible YAML frontmatter (`kindle-*` properties) and block references. Highlight colours are rendered as Obsidian colour highlights by default — see [Highlight colours](#highlight-colours). Filenames are sanitized to avoid characters that break Obsidian links (`# ^ [ ] |`). Property names are kebab-case; notes written before 0.3.0 (camelCase keys or the nested `kindle-sync:` block) are not recognised, so move them aside and sync to regenerate.
 
 ```markdown
 ---
@@ -189,7 +206,7 @@ kindle-last-annotated-date: '2024-08-27'
 kindle-book-image-url: 'https://...'
 kindle-highlights-count: 97
 flint-last-sync-date: '2024-08-27T19:50'
-flint-version: 0.2.5
+flint-version: 0.4.0
 ---
 # Atomic Habits
 ## Metadata
@@ -226,7 +243,7 @@ The `^ref-` block ID sits on the metadata line in the quote layout, so it reads 
 rather than part of the quote; an Obsidian link or embed to it shows that line. A custom
 `highlight_template` replaces either layout.
 
-### Highlight colors
+### Highlight colours
 
 `[highlight_colours]` sets where the Kindle colour shows (`text`, `label`, both or neither)
 and in which markup. By default only the label is coloured, so the passage stays easy to read.
@@ -245,10 +262,8 @@ swatch, so turn it off when using `obsidian`. For Flint's previous look, use
 Changing these settings only affects highlights rendered from then on: a sync keeps the
 existing lines in a note. Move a note aside and sync again to re-render it in full.
 
-For `painter`, classes are `y` yellow, `g` green, `p` pink, `b` blue, `r` red, `o` orange.
-These class names originally came from the Highlightr plugin, which has since been
-removed from the community plugin store — existing installs keep working, but it can
-no longer be installed or re-enabled. Flint therefore ships its own CSS snippet:
+For `painter`, classes are `y` yellow, `g` green, `p` pink, `b` blue, `r` red, `o` orange
+(from the Highlightr plugin, no longer in the plugin store). Flint ships its own CSS snippet for them:
 
 ```bash
 flint snippet install     # write the snippet into your vault and enable it
@@ -265,7 +280,7 @@ Enabling writes the snippet name into the vault's `appearance.json`, leaving eve
 other setting intact. If Obsidian is running when you install, reload it (or toggle
 the snippet in Settings → Appearance) to pick up the change.
 
-To restyle the colors, edit the snippet in place — Flint will then leave it alone.
+To restyle the colours, edit the snippet in place — Flint will then leave it alone.
 
 ## Design notes
 

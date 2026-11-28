@@ -261,6 +261,7 @@ fn diff_and_merge(
             &existing.content,
             &entry.book,
             entry.highlights.len(),
+            options.sync_time(),
         ));
     }
 
@@ -305,7 +306,12 @@ fn diff_and_merge(
     let mut result = lines.join("\n");
 
     // Update frontmatter
-    result = update_frontmatter(&result, &entry.book, entry.highlights.len());
+    result = update_frontmatter(
+        &result,
+        &entry.book,
+        entry.highlights.len(),
+        options.sync_time(),
+    );
 
     Ok(result)
 }
@@ -387,8 +393,13 @@ fn diff_highlights(remote: &[Highlight], local: &[RenderedHighlight]) -> Vec<Dif
 }
 
 /// Update the frontmatter in a file's content.
-fn update_frontmatter(content: &str, book: &Book, highlights_count: usize) -> String {
-    let new_fm = renderer::render_frontmatter(book, highlights_count);
+fn update_frontmatter(
+    content: &str,
+    book: &Book,
+    highlights_count: usize,
+    sync_time: chrono::NaiveDateTime,
+) -> String {
+    let new_fm = renderer::render_frontmatter(book, highlights_count, sync_time);
 
     if let Some(rest) = content.strip_prefix("---")
         && let Some(end) = rest.find("---")
@@ -437,7 +448,7 @@ mod tests {
             image_url: Some("https://example.com/cover.jpg".to_string()),
             last_annotated_date: Some(NaiveDate::from_ymd_opt(2024, 8, 27).unwrap()),
         };
-        let fm_str = renderer::render_frontmatter(&book, 15);
+        let fm_str = renderer::render_frontmatter(&book, 15, crate::demo::DEMO_TIME);
         let content = format!("{fm_str}\n# Test\n");
         let fm = parse_frontmatter(&content).unwrap();
         assert_eq!(fm.book_id, "866356410");
@@ -614,7 +625,7 @@ mod tests {
             image_url: None,
             last_annotated_date: None,
         };
-        let result = update_frontmatter(content, &book, 10);
+        let result = update_frontmatter(content, &book, 10, crate::demo::DEMO_TIME);
         assert!(result.contains("kindle-highlights-count: 10"));
         assert!(result.contains("---\n# Test"));
         assert!(
