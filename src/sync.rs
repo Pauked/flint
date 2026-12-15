@@ -144,7 +144,7 @@ fn parse_frontmatter(content: &str) -> Option<KindleFrontmatter> {
     let end = rest.find("---")?;
     let yaml_str = &rest[..end];
 
-    serde_yaml::from_str::<KindleFrontmatter>(yaml_str).ok()
+    serde_norway::from_str::<KindleFrontmatter>(yaml_str).ok()
 }
 
 /// Determine which books need syncing.

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.5] - 2026-12-15
+
+### Changed
+
+- serde_yaml → serde_norway, a maintained fork with the same API: serde_yaml is unmaintained. Front matter is read as before.
+
 ## [0.4.4] - 2026-12-15
 
 ### Changed
