@@ -2,7 +2,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use log::{debug, error, info, warn};
 use serde_json::json;
 
@@ -68,7 +68,7 @@ pub struct SyncReport {
     pub total_highlights: usize,
     pub duration: Duration,
     /// Local wall-clock time the sync started.
-    pub start_time: NaiveDateTime,
+    pub start_time: DateTime,
     pub books: Vec<BookSyncResult>,
     pub error: Option<String>,
     pub log_file: Option<PathBuf>,
@@ -144,7 +144,7 @@ pub fn send_sync_email(config: &EmailConfig, report: &SyncReport) -> Result<()> 
 }
 
 pub fn generate_subject(report: &SyncReport) -> String {
-    let date = report.start_time.format("%Y-%m-%d");
+    let date = report.start_time.strftime("%Y-%m-%d");
 
     if report.session_expired {
         format!("⚠ Flint: Session Expired - {date}")
@@ -187,7 +187,7 @@ pub fn generate_html(report: &SyncReport) -> String {
         )
     };
 
-    let date = report.start_time.format("%Y-%m-%d %H:%M");
+    let date = report.start_time.strftime("%Y-%m-%d %H:%M");
     let duration_str = format_duration(report.duration);
     let mode_str = report.mode.to_string();
 
@@ -341,7 +341,7 @@ pub fn generate_html(report: &SyncReport) -> String {
 }
 
 fn generate_plain_text(report: &SyncReport) -> String {
-    let date = report.start_time.format("%Y-%m-%d %H:%M");
+    let date = report.start_time.strftime("%Y-%m-%d %H:%M");
     let duration_str = format_duration(report.duration);
 
     let mode_str = report.mode.to_string();
@@ -423,10 +423,8 @@ fn html_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    fn make_time() -> NaiveDateTime {
-        chrono::NaiveDate::from_ymd_opt(2026, 3, 15)
-            .and_then(|d| d.and_hms_opt(10, 30, 0))
-            .unwrap_or_default()
+    fn make_time() -> DateTime {
+        jiff::civil::date(2026, 3, 15).at(10, 30, 0, 0)
     }
 
     fn make_mode() -> SyncMode {
@@ -746,6 +744,21 @@ mod tests {
         let html = generate_html(&report);
         assert!(html.contains("All books are up to date"));
         assert!(!html.contains("Book A"));
+    }
+
+    #[test]
+    fn report_dates_are_zero_padded_in_every_part() -> anyhow::Result<()> {
+        let report = SyncReport {
+            start_time: "2026-01-02T03:04:05".parse()?,
+            ..make_up_to_date_report()
+        };
+        assert_eq!(
+            generate_subject(&report),
+            "· Flint Sync: up to date - 2026-01-02"
+        );
+        assert!(generate_html(&report).contains("<p>2026-01-02 03:04 · "));
+        assert!(generate_plain_text(&report).contains("Date: 2026-01-02 03:04\n"));
+        Ok(())
     }
 
     // --- generate_plain_text ---

@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.6] - 2026-12-15
+
+### Changed
+
+- chrono → jiff for dates and times (chrono is unmaintained); front matter, file names, sync state and dateformat output are unchanged, and short month names ("Oct 24, 2021") still parse.
+
 ## [0.4.5] - 2026-12-15
 
 ### Changed

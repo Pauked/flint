@@ -1,4 +1,4 @@
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone)]
@@ -9,7 +9,7 @@ pub struct Book {
     pub asin: Option<String>,
     pub url: Option<String>,
     pub image_url: Option<String>,
-    pub last_annotated_date: Option<NaiveDate>,
+    pub last_annotated_date: Option<Date>,
 }
 
 #[derive(Debug, Clone)]

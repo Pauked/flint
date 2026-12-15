@@ -3,9 +3,9 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::NaiveDate;
 use headless_chrome::protocol::cdp::Network::CookieParam;
 use headless_chrome::{Browser, LaunchOptions};
+use jiff::civil::Date;
 use log::{debug, info};
 use regex::Regex;
 use reqwest::blocking::Client;
@@ -13,6 +13,7 @@ use scraper::{Html, Selector};
 
 use crate::auth;
 use crate::config::AmazonRegion;
+use crate::dates;
 use crate::models::{Book, BookMetadata, Highlight};
 
 // ── Archive support ─────────────────────────────────────────────────────
@@ -90,7 +91,7 @@ fn clean_metadata_value(s: &str) -> String {
 }
 
 /// Parse a date string from Amazon based on region.
-fn parse_date(date_str: &str, region: &AmazonRegion) -> Option<NaiveDate> {
+fn parse_date(date_str: &str, region: &AmazonRegion) -> Option<Date> {
     let trimmed = date_str.trim();
     if trimmed.is_empty() {
         return None;
@@ -101,7 +102,7 @@ fn parse_date(date_str: &str, region: &AmazonRegion) -> Option<NaiveDate> {
             // Format: "2021年11月15日 月曜日" → extract digits
             let digits: String = trimmed.chars().filter(|c| c.is_ascii_digit()).collect();
             if digits.len() >= 8 {
-                NaiveDate::parse_from_str(&digits[..8], "%Y%m%d").ok()
+                dates::parse("%Y%m%d", &digits[..8])
             } else {
                 None
             }
@@ -118,19 +119,22 @@ fn parse_date(date_str: &str, region: &AmazonRegion) -> Option<NaiveDate> {
                 trimmed
             };
 
-            // English: "October 24, 2021"
-            NaiveDate::parse_from_str(date_part, "%B %d, %Y")
-                .or_else(|_| NaiveDate::parse_from_str(date_part, "%B %d,%Y"))
+            [
+                // English: "October 24, 2021"
+                ("%B %d, %Y", date_part),
+                ("%B %d,%Y", date_part),
                 // French: "août 30, 2022"
-                .or_else(|_| NaiveDate::parse_from_str(date_part, "%b %d, %Y"))
+                ("%b %d, %Y", date_part),
                 // UK (day first): "1 September 2026"
-                .or_else(|_| NaiveDate::parse_from_str(date_part, "%d %B %Y"))
-                .or_else(|_| NaiveDate::parse_from_str(date_part, "%d %b %Y"))
+                ("%d %B %Y", date_part),
+                ("%d %b %Y", date_part),
                 // Fallback: try the full string
-                .or_else(|_| NaiveDate::parse_from_str(trimmed, "%B %d, %Y"))
+                ("%B %d, %Y", trimmed),
                 // ISO format
-                .or_else(|_| NaiveDate::parse_from_str(trimmed, "%Y-%m-%d"))
-                .ok()
+                ("%Y-%m-%d", trimmed),
+            ]
+            .into_iter()
+            .find_map(|(format, text)| dates::parse(format, text))
         }
     }
 }
@@ -804,7 +808,7 @@ pub fn book_filename(
     let title = shorten_title(&book.title);
     let date = book
         .last_annotated_date
-        .map(|d| d.format("%Y-%m-%d").to_string())
+        .map(|d| d.strftime("%Y-%m-%d").to_string())
         .unwrap_or_default();
     let names = parsed_author_names(&book.author);
     let pub_date = metadata
@@ -852,21 +856,21 @@ mod tests {
     fn test_parse_date_english() {
         let region = &crate::config::REGIONS[0]; // global
         let date = parse_date("Sunday October 24, 2021", region);
-        assert_eq!(date, Some(NaiveDate::from_ymd_opt(2021, 10, 24).unwrap()));
+        assert_eq!(date, Some(jiff::civil::date(2021, 10, 24)));
     }
 
     #[test]
     fn parses_uk_day_first_date() {
         let uk = crate::config::get_region("uk").ok();
         let date = uk.and_then(|region| parse_date("Tuesday, 1 September 2026", region));
-        assert_eq!(date, NaiveDate::from_ymd_opt(2026, 9, 1));
+        assert_eq!(date, Some(jiff::civil::date(2026, 9, 1)));
     }
 
     #[test]
     fn parses_comma_after_weekday_month_first() {
         let global = &crate::config::REGIONS[0];
         let date = parse_date("Monday, March 11, 2024", global);
-        assert_eq!(date, NaiveDate::from_ymd_opt(2024, 3, 11));
+        assert_eq!(date, Some(jiff::civil::date(2024, 3, 11)));
     }
 
     #[test]
@@ -881,15 +885,67 @@ mod tests {
             .unwrap_or_default();
         assert_eq!(
             books.first().and_then(|b| b.last_annotated_date),
-            NaiveDate::from_ymd_opt(2026, 8, 14)
+            Some(jiff::civil::date(2026, 8, 14))
         );
+    }
+
+    #[test]
+    fn parses_every_amazon_date_shape_as_before() -> Result<()> {
+        let global = &crate::config::REGIONS[0];
+        for (input, expected) in [
+            ("Sunday October 24, 2021", Some("2021-10-24")),
+            ("Sunday October 5, 2021", Some("2021-10-05")),
+            ("Sunday October 05, 2021", Some("2021-10-05")),
+            ("Sunday October 24,2021", Some("2021-10-24")),
+            ("Sunday Oct 24, 2021", Some("2021-10-24")),
+            ("Sunday Oct 24,2021", Some("2021-10-24")),
+            ("Oct 24, 2021", Some("2021-10-24")),
+            ("Sunday october 24, 2021", Some("2021-10-24")),
+            ("Sunday 1 September 2026", Some("2026-09-01")),
+            ("Sunday 01 Sep 2026", Some("2026-09-01")),
+            ("October 24, 2021", Some("2021-10-24")),
+            ("2021-10-24", Some("2021-10-24")),
+            ("  Sunday October 24, 2021  ", Some("2021-10-24")),
+            ("dimanche août 30, 2022", None),
+            ("Sunday February 30, 2021", None),
+            ("Sunday", None),
+            ("", None),
+        ] {
+            let expected = expected.map(str::parse).transpose()?;
+            assert_eq!(parse_date(input, global), expected, "{input}");
+        }
+        let japan = crate::config::get_region("japan")?;
+        assert_eq!(parse_date("2021年1月5日", japan), None);
+        assert_eq!(
+            parse_date("2021年01月05日 火曜日", japan),
+            Some("2021-01-05".parse()?)
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn filename_date_is_zero_padded() -> Result<()> {
+        let book = Book {
+            id: "1".to_string(),
+            title: "A Title".to_string(),
+            author: "Alex Example".to_string(),
+            asin: None,
+            url: None,
+            image_url: None,
+            last_annotated_date: Some("2024-03-05".parse()?),
+        };
+        assert_eq!(
+            book_filename(&book, None, Some("{{lastAnnotatedDate}} {{title}}")),
+            "2024-03-05 A Title.md"
+        );
+        Ok(())
     }
 
     #[test]
     fn test_parse_date_japan() {
         let region = crate::config::get_region("japan").unwrap();
         let date = parse_date("2021年11月15日 月曜日", region);
-        assert_eq!(date, Some(NaiveDate::from_ymd_opt(2021, 11, 15).unwrap()));
+        assert_eq!(date, Some(jiff::civil::date(2021, 11, 15)));
     }
 
     #[test]
@@ -1022,7 +1078,7 @@ mod tests {
         assert_eq!(books[0].asin.as_deref(), Some("B01N5AX61W"));
         assert_eq!(
             books[0].last_annotated_date,
-            Some(NaiveDate::from_ymd_opt(2021, 10, 24).unwrap())
+            Some(jiff::civil::date(2021, 10, 24))
         );
     }
 
@@ -1199,7 +1255,7 @@ mod tests {
             asin: None,
             url: None,
             image_url: None,
-            last_annotated_date: Some(NaiveDate::from_ymd_opt(2024, 3, 15).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 3, 15)),
         };
         assert_eq!(
             book_filename(&book, None, Some("{{lastAnnotatedDate}} - {{title}}")),

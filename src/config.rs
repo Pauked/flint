@@ -304,20 +304,38 @@ impl SyncState {
         Ok(())
     }
 
-    pub fn last_sync_date(&self) -> Option<chrono::NaiveDate> {
+    pub fn last_sync_date(&self) -> Option<jiff::civil::Date> {
         self.last_sync_date
             .as_deref()
-            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok())
+            .and_then(|s| jiff::civil::Date::strptime("%Y-%m-%d", s).ok())
     }
 
     pub fn record_sync(&mut self) {
-        self.last_sync_date = Some(chrono::Utc::now().format("%Y-%m-%d").to_string());
+        self.last_sync_date = Some(jiff::Timestamp::now().strftime("%Y-%m-%d").to_string());
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn sync_state_date_reads_and_writes_as_before() -> anyhow::Result<()> {
+        let mut state = SyncState::default();
+        assert_eq!(state.last_sync_date(), None);
+        state.last_sync_date = Some("2024-08-27".to_string());
+        assert_eq!(state.last_sync_date(), Some("2024-08-27".parse()?));
+        state.last_sync_date = Some("2024-8-7".to_string());
+        assert_eq!(state.last_sync_date(), Some("2024-08-07".parse()?));
+        state.last_sync_date = Some("2024-08-27T10:00".to_string());
+        assert_eq!(state.last_sync_date(), None);
+
+        state.record_sync();
+        let written = state.last_sync_date.clone().unwrap_or_default();
+        assert_eq!(written.len(), 10, "{written}");
+        assert!(state.last_sync_date().is_some(), "{written}");
+        Ok(())
+    }
 
     #[test]
     fn test_get_region_canada() {

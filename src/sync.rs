@@ -4,7 +4,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result};
-use chrono::NaiveDate;
+use jiff::civil::Date;
 use log::debug;
 use regex::Regex;
 
@@ -157,7 +157,7 @@ fn parse_frontmatter(content: &str) -> Option<KindleFrontmatter> {
 pub fn books_to_sync(
     remote_books: &[Book],
     existing: &ExistingFiles,
-    last_sync_date: Option<NaiveDate>,
+    last_sync_date: Option<Date>,
 ) -> Vec<Book> {
     let mut seen = std::collections::HashSet::new();
 
@@ -176,7 +176,7 @@ pub fn books_to_sync(
                         .frontmatter
                         .last_annotated_date
                         .as_deref()
-                        .and_then(|s| NaiveDate::parse_from_str(s, "%Y-%m-%d").ok());
+                        .and_then(|s| Date::strptime("%Y-%m-%d", s).ok());
 
                     // Criterion 2: annotation date changed
                     let date_changed = match (remote_date, local_date) {
@@ -188,8 +188,7 @@ pub fn books_to_sync(
                     // Criterion 3: annotated since last sync (minus 1 day safety margin)
                     let updated_since_sync = match (remote_date, last_sync_date) {
                         (Some(r), Some(sync)) => {
-                            let threshold = sync - chrono::Duration::days(1);
-                            r >= threshold
+                            sync.yesterday().is_ok_and(|threshold| r >= threshold)
                         }
                         _ => false,
                     };
@@ -232,7 +231,7 @@ pub fn sync_book(
             // Handle duplicate filenames
             let path = if path.exists() {
                 let stem = path.file_stem().unwrap().to_string_lossy();
-                let timestamp = chrono::Utc::now().timestamp_millis();
+                let timestamp = jiff::Timestamp::now().as_millisecond();
                 output_dir.join(format!("{stem}-{timestamp}.md"))
             } else {
                 path
@@ -397,7 +396,7 @@ fn update_frontmatter(
     content: &str,
     book: &Book,
     highlights_count: usize,
-    sync_time: chrono::NaiveDateTime,
+    sync_time: jiff::civil::DateTime,
 ) -> String {
     let new_fm = renderer::render_frontmatter(book, highlights_count, sync_time);
 
@@ -446,7 +445,7 @@ mod tests {
             asin: Some("B0CN83NT9L".to_string()),
             url: None,
             image_url: Some("https://example.com/cover.jpg".to_string()),
-            last_annotated_date: Some(NaiveDate::from_ymd_opt(2024, 8, 27).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 8, 27)),
         };
         let fm_str = renderer::render_frontmatter(&book, 15, crate::demo::DEMO_TIME);
         let content = format!("{fm_str}\n# Test\n");
@@ -660,7 +659,7 @@ mod tests {
             asin: Some("B01TEST".to_string()),
             url: None,
             image_url: None,
-            last_annotated_date: Some(NaiveDate::from_ymd_opt(2024, 8, 27).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 8, 27)),
         }];
         let existing = make_existing_files(vec![(
             "old-id".to_string(),
@@ -687,7 +686,7 @@ mod tests {
 
     #[test]
     fn test_books_to_sync_updated_since_last_sync() {
-        let today = NaiveDate::from_ymd_opt(2024, 8, 27).unwrap();
+        let today = jiff::civil::date(2024, 8, 27);
         let remote = vec![Book {
             id: "existing".to_string(),
             title: "Book".to_string(),
@@ -724,9 +723,56 @@ mod tests {
         assert_eq!(to_sync.len(), 1);
 
         // Same date, synced long after the annotation → skip
-        let later_sync = NaiveDate::from_ymd_opt(2024, 9, 15).unwrap();
+        let later_sync = jiff::civil::date(2024, 9, 15);
         let to_sync = books_to_sync(&remote, &existing, Some(later_sync));
         assert_eq!(to_sync.len(), 0);
+    }
+
+    #[test]
+    fn last_sync_safety_margin_is_one_day() -> Result<()> {
+        let annotated_on = |date: &str| -> Result<Vec<Book>> {
+            Ok(vec![Book {
+                id: "existing".to_string(),
+                title: "Book".to_string(),
+                author: "Author".to_string(),
+                asin: None,
+                url: None,
+                image_url: None,
+                last_annotated_date: Some(date.parse()?),
+            }])
+        };
+        let existing = |date: &str| {
+            make_existing_files(vec![(
+                "existing".to_string(),
+                ExistingFile {
+                    path: PathBuf::from("test.md"),
+                    frontmatter: KindleFrontmatter {
+                        book_id: "existing".to_string(),
+                        title: "Book".to_string(),
+                        author: "Author".to_string(),
+                        asin: None,
+                        last_annotated_date: Some(date.to_string()),
+                        book_image_url: None,
+                        highlights_count: 5,
+                        last_sync_date: None,
+                    },
+                    content: String::new(),
+                },
+            )])
+        };
+        let synced = Some("2024-03-01".parse()?);
+        for (annotated, expected) in [("2024-02-29", 1), ("2024-02-28", 0), ("2024-03-01", 1)] {
+            let to_sync = books_to_sync(&annotated_on(annotated)?, &existing(annotated), synced);
+            assert_eq!(to_sync.len(), expected, "{annotated}");
+        }
+        // The local note's date is read as YYYY-MM-DD; anything else counts as changed.
+        let remote = annotated_on("2024-02-01")?;
+        assert_eq!(books_to_sync(&remote, &existing("2024-2-1"), None).len(), 0);
+        assert_eq!(
+            books_to_sync(&remote, &existing("1 Feb 2024"), None).len(),
+            1
+        );
+        Ok(())
     }
 
     fn make_existing_files(entries: Vec<(String, ExistingFile)>) -> ExistingFiles {

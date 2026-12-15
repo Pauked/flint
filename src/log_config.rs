@@ -2,7 +2,7 @@ use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 
-use chrono::Local;
+use jiff::{SignedDuration, Timestamp, ZonedDateTime, civil::DateTime};
 use log::LevelFilter;
 use log4rs::{
     Handle,
@@ -139,8 +139,7 @@ pub fn init_run_log(
 ) -> anyhow::Result<PathBuf> {
     fs::create_dir_all(log_dir)?;
 
-    let timestamp = Local::now().format("%Y-%m-%d_%H-%M-%S");
-    let log_path = log_dir.join(format!("flint_{timestamp}.log"));
+    let log_path = log_dir.join(run_log_name(ZonedDateTime::now().datetime()));
 
     let console_level = match verbose {
         0 => LevelFilter::Info,
@@ -207,9 +206,17 @@ pub fn init_run_log(
     Ok(log_path)
 }
 
+/// The run log's file name, stamped with the local time the run started.
+fn run_log_name(started: DateTime) -> String {
+    format!("flint_{}.log", started.strftime("%Y-%m-%d_%H-%M-%S"))
+}
+
 /// Delete `.log` files in `log_dir` older than `keep_days`.
 pub fn cleanup_old_logs(log_dir: &Path, keep_days: u32) {
-    let cutoff = chrono::Utc::now() - chrono::Duration::days(i64::from(keep_days));
+    let keep = SignedDuration::from_hours(24 * i64::from(keep_days));
+    let Ok(cutoff) = Timestamp::now().checked_sub(keep) else {
+        return;
+    };
 
     let entries = match fs::read_dir(log_dir) {
         Ok(e) => e,
@@ -225,13 +232,29 @@ pub fn cleanup_old_logs(log_dir: &Path, keep_days: u32) {
             Ok(t) => t,
             Err(_) => continue,
         };
-        let modified_dt: chrono::DateTime<chrono::Utc> = modified.into();
-        if modified_dt < cutoff {
+        let Ok(modified) = Timestamp::try_from(modified) else {
+            continue;
+        };
+        if modified < cutoff {
             if let Err(e) = fs::remove_file(&path) {
                 log::warn!("Failed to remove old log file {}: {e}", path.display());
             } else {
                 log::debug!("Removed old log file: {}", path.display());
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn run_log_name_is_zero_padded_local_time() -> anyhow::Result<()> {
+        assert_eq!(
+            run_log_name("2026-01-02T03:04:05".parse()?),
+            "flint_2026-01-02_03-04-05.log"
+        );
+        Ok(())
     }
 }

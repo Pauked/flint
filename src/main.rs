@@ -1,5 +1,6 @@
 mod auth;
 mod config;
+mod dates;
 mod demo;
 mod email;
 mod log_config;
@@ -422,7 +423,7 @@ fn cmd_check_config(config: &config::Config, data_dir: &std::path::Path) -> Resu
             asin: Some("B00TEST".to_string()),
             url: Some("https://www.amazon.com/dp/B00TEST".to_string()),
             image_url: Some("https://example.com/cover.jpg".to_string()),
-            last_annotated_date: Some(chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 1, 1)),
         };
         let dummy_highlights = vec![models::Highlight {
             id: "00001".to_string(),
@@ -492,7 +493,7 @@ fn cmd_check_config(config: &config::Config, data_dir: &std::path::Path) -> Resu
             asin: None,
             url: None,
             image_url: None,
-            last_annotated_date: Some(chrono::NaiveDate::from_ymd_opt(2024, 1, 1).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 1, 1)),
         };
         let result = scraper::book_filename(&dummy_book, None, Some(tmpl));
         println!("{green}OK{reset}  Filename template produces: {result}");
@@ -550,7 +551,7 @@ fn cmd_list(
         };
         let date = book
             .last_annotated_date
-            .map(|d| d.format("%Y-%m-%d").to_string())
+            .map(|d| d.strftime("%Y-%m-%d").to_string())
             .unwrap_or_else(|| "-".to_string());
 
         println!("{:<15} {:<50} {:<30} {}", asin, title, author, date);
@@ -628,7 +629,7 @@ fn cmd_sync(
         specific_asin: book.as_deref(),
     };
 
-    let sync_start_time = chrono::Local::now().naive_local();
+    let sync_start_time = jiff::ZonedDateTime::now().datetime();
     let sync_start = std::time::Instant::now();
 
     // Run the sync, capturing results or error for the email report
@@ -693,7 +694,7 @@ impl SyncRun<'_> {
 fn build_report(
     sync_result: &Result<SyncOutcome>,
     duration: std::time::Duration,
-    start_time: chrono::NaiveDateTime,
+    start_time: jiff::civil::DateTime,
     log_file: Option<PathBuf>,
     mode: email::SyncMode,
 ) -> email::SyncReport {
@@ -809,7 +810,7 @@ fn run_sync(
     info!(
         "Syncing {} book(s) at {}...",
         total,
-        chrono::Local::now().format("%H:%M:%S")
+        jiff::ZonedDateTime::now().strftime("%H:%M:%S")
     );
     let sync_start = std::time::Instant::now();
 
@@ -892,7 +893,7 @@ fn run_sync(
     let total_elapsed = sync_start.elapsed();
     info!(
         "Done at {}! Synced {} books ({} highlights) in {:.1}s. {} skipped (no highlights).",
-        chrono::Local::now().format("%H:%M:%S"),
+        jiff::ZonedDateTime::now().strftime("%H:%M:%S"),
         synced_count,
         total_highlights,
         total_elapsed.as_secs_f64(),
@@ -953,7 +954,7 @@ fn cmd_resync(
             .frontmatter
             .last_annotated_date
             .as_deref()
-            .and_then(|s| chrono::NaiveDate::parse_from_str(s, "%Y-%m-%d").ok()),
+            .and_then(|s| jiff::civil::Date::strptime("%Y-%m-%d", s).ok()),
     };
 
     let highlights = scraper::scrape_book_highlights(

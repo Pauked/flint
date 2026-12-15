@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 
 use anyhow::{Context, Result};
-use chrono::NaiveDateTime;
+use jiff::civil::DateTime;
 use tera::Tera;
 
 use crate::config::{ColourStyle, Config, HighlightColours, HighlightLayout};
@@ -21,7 +21,7 @@ pub struct RenderOptions<'a> {
     pub layout: HighlightLayout,
     pub colours: HighlightColours,
     /// Time written as `flint-last-sync-date`; `None` means now. Pinned in demo mode.
-    pub sync_time: Option<NaiveDateTime>,
+    pub sync_time: Option<DateTime>,
 }
 
 impl<'a> RenderOptions<'a> {
@@ -38,9 +38,9 @@ impl<'a> RenderOptions<'a> {
     }
 
     /// The sync time to record: the pinned one, else the local time now.
-    pub fn sync_time(&self) -> NaiveDateTime {
+    pub fn sync_time(&self) -> DateTime {
         self.sync_time
-            .unwrap_or_else(|| chrono::Local::now().naive_local())
+            .unwrap_or_else(|| jiff::ZonedDateTime::now().datetime())
     }
 
     /// The highlight template: the configured one, else the layout's built-in.
@@ -59,11 +59,7 @@ fn escape_yaml(s: &str) -> String {
 }
 
 /// Render the Obsidian properties block for a book.
-pub fn render_frontmatter(
-    book: &Book,
-    highlights_count: usize,
-    sync_time: NaiveDateTime,
-) -> String {
+pub fn render_frontmatter(book: &Book, highlights_count: usize, sync_time: DateTime) -> String {
     let mut fm = String::from("---\n");
 
     fm.push_str(&format!("kindle-book-id: '{}'\n", book.id));
@@ -93,7 +89,7 @@ pub fn render_frontmatter(
     if let Some(ref date) = book.last_annotated_date {
         fm.push_str(&format!(
             "kindle-last-annotated-date: '{}'\n",
-            date.format("%Y-%m-%d")
+            date.strftime("%Y-%m-%d")
         ));
     }
 
@@ -103,7 +99,7 @@ pub fn render_frontmatter(
 
     fm.push_str(&format!("kindle-highlights-count: {highlights_count}\n"));
 
-    let synced = sync_time.format("%Y-%m-%dT%H:%M");
+    let synced = sync_time.strftime("%Y-%m-%dT%H:%M");
     fm.push_str(&format!("flint-last-sync-date: '{synced}'\n"));
     fm.push_str(&format!("flint-version: {}\n", env!("CARGO_PKG_VERSION")));
 
@@ -362,13 +358,15 @@ fn dateformat(
         .unwrap_or("%Y-%m-%d");
 
     // Try common date formats
-    let parsed = chrono::NaiveDate::parse_from_str(input, "%B %d, %Y")
-        .or_else(|_| chrono::NaiveDate::parse_from_str(input, "%Y-%m-%d"))
-        .or_else(|_| chrono::NaiveDate::parse_from_str(input, "%Y"));
+    let parsed = ["%B %d, %Y", "%Y-%m-%d", "%Y"]
+        .into_iter()
+        .find_map(|format| crate::dates::parse(format, input));
 
     match parsed {
-        Ok(date) => Ok(tera::Value::String(date.format(fmt).to_string())),
-        Err(_) => Ok(tera::Value::String(input.to_string())),
+        Some(date) => crate::dates::format(fmt, date)
+            .map(tera::Value::String)
+            .map_err(|e| tera::Error::msg(format!("dateformat: bad format {fmt:?}: {e}"))),
+        None => Ok(tera::Value::String(input.to_string())),
     }
 }
 
@@ -473,7 +471,7 @@ mod tests {
             asin: Some("B01TEST".to_string()),
             url: Some("https://www.amazon.com/dp/B01TEST".to_string()),
             image_url: Some("https://example.com/cover.jpg".to_string()),
-            last_annotated_date: Some(chrono::NaiveDate::from_ymd_opt(2024, 1, 15).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 1, 15)),
         }
     }
 
@@ -514,6 +512,79 @@ mod tests {
         assert!(fm.contains("kindle-last-annotated-date: '2024-01-15'"));
         assert!(fm.contains("kindle-highlights-count: 10"));
         assert!(fm.contains("flint-last-sync-date: '2026-11-01T09:00'"));
+    }
+
+    #[test]
+    fn frontmatter_dates_are_zero_padded() -> Result<()> {
+        let mut book = sample_book();
+        book.last_annotated_date = Some("2024-03-05".parse()?);
+        let fm = render_frontmatter(&book, 1, "2026-03-05T07:04:09".parse()?);
+        assert!(
+            fm.contains("kindle-last-annotated-date: '2024-03-05'\n"),
+            "{fm}"
+        );
+        assert!(
+            fm.contains("flint-last-sync-date: '2026-03-05T07:04'\n"),
+            "{fm}"
+        );
+        Ok(())
+    }
+
+    fn reformat(input: &str, format: Option<&str>) -> tera::Result<String> {
+        let args = format
+            .map(|f| ("format".to_string(), tera::Value::String(f.to_string())))
+            .into_iter()
+            .collect();
+        let value = dateformat(&tera::Value::String(input.to_string()), &args)?;
+        Ok(value.as_str().unwrap_or_default().to_string())
+    }
+
+    #[test]
+    fn dateformat_reads_the_inputs_it_always_has() -> tera::Result<()> {
+        for (input, expected) in [
+            ("January 1, 2020", "2020-01-01"),
+            ("January 01, 2020", "2020-01-01"),
+            ("january 1, 2020", "2020-01-01"),
+            ("Jan 1, 2020", "2020-01-01"),
+            ("2024-03-05", "2024-03-05"),
+            ("2024-3-5", "2024-03-05"),
+            ("2024", "2024"),
+            ("", ""),
+            ("2024-02-30", "2024-02-30"),
+            ("March 5, 2024 extra", "March 5, 2024 extra"),
+            ("not a date", "not a date"),
+        ] {
+            assert_eq!(reformat(input, None)?, expected, "{input}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dateformat_writes_every_date_specifier_as_before() -> tera::Result<()> {
+        for (format, expected) in [
+            ("%Y-%m-%d", "2024-03-05"),
+            ("%B %Y", "March 2024"),
+            ("%b %-d, %Y", "Mar 5, 2024"),
+            ("%d %B %Y", "05 March 2024"),
+            ("%e|%-m|%_m|%0e", " 5|3| 3|05"),
+            ("%A, %a", "Tuesday, Tue"),
+            ("%h %y %C", "Mar 24 20"),
+            ("%j %-j", "065 65"),
+            ("%F|%D", "2024-03-05|03/05/24"),
+            ("%u %w", "2 2"),
+            ("%U %W %V %G %g", "09 10 10 2024 24"),
+            ("%Y年%m月%d日 100%%", "2024年03月05日 100%"),
+            ("%x|%v|%%x", "03/05/24| 5-Mar-2024|%x"),
+            ("plain text", "plain text"),
+        ] {
+            assert_eq!(reformat("2024-03-05", Some(format))?, expected, "{format}");
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn dateformat_reports_a_format_it_cannot_write() {
+        assert!(reformat("2024-03-05", Some("%H:%M")).is_err());
     }
 
     #[test]
@@ -634,7 +705,7 @@ mod tests {
             image_url: Some(
                 "https://m.media-amazon.com/images/I/81IL8Dy4vmL._SY160.jpg".to_string(),
             ),
-            last_annotated_date: Some(chrono::NaiveDate::from_ymd_opt(2024, 8, 27).unwrap()),
+            last_annotated_date: Some(jiff::civil::date(2024, 8, 27)),
         };
         let highlight = Highlight {
             id: "54880".to_string(),

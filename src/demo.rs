@@ -6,7 +6,7 @@ use std::path::Path;
 use std::time::Duration;
 
 use anyhow::{Context, Result};
-use chrono::{NaiveDate, NaiveDateTime, NaiveTime};
+use jiff::civil::{DateTime, date};
 
 use crate::config::{self, Config};
 use crate::email::{self, BookSyncResult, SyncReport};
@@ -18,13 +18,7 @@ use crate::{Commands, SyncRun};
 const PREVIEW_SCRATCH: &str = ".preview-email";
 
 /// The time a demo sync claims to run at.
-pub const DEMO_TIME: NaiveDateTime = match (
-    NaiveDate::from_ymd_opt(2026, 11, 1),
-    NaiveTime::from_hms_opt(9, 0, 0),
-) {
-    (Some(date), Some(time)) => NaiveDateTime::new(date, time),
-    _ => NaiveDateTime::MIN,
-};
+pub const DEMO_TIME: DateTime = date(2026, 11, 1).at(9, 0, 0, 0);
 
 /// What a demo run reports as the fixed cost of loading the book list.
 const DEMO_OVERHEAD: Duration = Duration::from_millis(1500);
@@ -225,7 +219,7 @@ mod tests {
             skipped_count: 0,
             total_highlights: 7,
             duration: Duration::from_secs(99),
-            start_time: NaiveDateTime::MIN,
+            start_time: DateTime::MIN,
             books: vec![
                 book("One", 3, BookSyncStatus::Synced),
                 book("Two", 4, BookSyncStatus::Synced),
@@ -253,6 +247,9 @@ mod tests {
 
     #[test]
     fn demo_time_is_the_first_of_november() {
-        assert_eq!(DEMO_TIME.to_string(), "2026-11-01 09:00:00");
+        assert_eq!(
+            DEMO_TIME.strftime("%Y-%m-%d %H:%M:%S").to_string(),
+            "2026-11-01 09:00:00"
+        );
     }
 }
