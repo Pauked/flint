@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.2] - 2026-12-15
+
+### Fixed
+
+- Dependency bump for security fixes: serde_json updated to a patched version, clearing 3 of the 3 advisories `cargo audit` reported. No code changes.
+
 ## [0.4.1] - 2026-12-05
 
 ### Fixed
