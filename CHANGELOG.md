@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.3] - 2026-12-15
+
+### Changed
+
+- log4rs without its YAML config support, dropping serde_yaml (unsafe-libyaml) and humantime, both unmaintained. Logging is unchanged.
+
 ## [0.4.2] - 2026-12-15
 
 ### Fixed
