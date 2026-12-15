@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.4] - 2026-12-15
+
+### Changed
+
+- toml → 1.2, the first stable release. Config is read the same way.
+
 ## [0.4.3] - 2026-12-15
 
 ### Changed
