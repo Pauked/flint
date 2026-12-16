@@ -2,6 +2,17 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.5.0] - 2026-12-16
+
+### Changed
+
+- Tera 1 → 2 for book and highlight templates. Notes from the built-in templates are byte-identical. A custom template written for Tera 1 may need changes (removed or renamed filters, `truncate` needs `length`, no macros); see the README's Template syntax.
+- `flint check-config` shows the full template error, naming the filter or tag and where it is.
+
+### Fixed
+
+- A custom highlight template using `dateformat` failed on incremental syncs and resyncs, which rendered new highlights without the filter registered.
+
 ## [0.4.7] - 2026-12-15
 
 ### Changed

@@ -408,7 +408,7 @@ fn cmd_check_config(config: &config::Config, data_dir: &std::path::Path) -> Resu
             Some(t)
         }
         Err(e) => {
-            println!("{red}ERR{reset} Template syntax error: {e}");
+            println!("{red}ERR{reset} Template syntax error: {e:#}");
             errors += 1;
             None
         }
@@ -455,7 +455,7 @@ fn cmd_check_config(config: &config::Config, data_dir: &std::path::Path) -> Resu
         ) {
             Ok(_) => println!("{green}OK{reset}  Test render succeeded."),
             Err(e) => {
-                println!("{red}ERR{reset} Test render failed: {e}");
+                println!("{red}ERR{reset} Test render failed: {e:#}");
                 errors += 1;
             }
         }

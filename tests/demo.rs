@@ -138,6 +138,23 @@ fn config_flag_makes_its_folder_the_data_dir() -> TestResult {
 }
 
 #[test]
+fn check_config_names_the_template_syntax_tera_2_dropped() -> TestResult {
+    let (_data, config) = config_in(
+        "environment = \"demo\"\n[templates]\nhighlight_template = \"{{ text | addslashes }}\"\n",
+    )?;
+    let home = TempDir::new()?;
+
+    let output = flint(
+        home.path(),
+        &["--config", &config.to_string_lossy(), "check-config"],
+    )?;
+
+    let out = stdout(&output);
+    assert!(out.contains("Unknown filter `addslashes`"), "{out}");
+    Ok(())
+}
+
+#[test]
 fn config_flag_keeps_sync_files_out_of_home() -> TestResult {
     let (data, config) = config_in(DEMO_CONFIG)?;
     let home = TempDir::new()?;

@@ -144,7 +144,7 @@ ignored_books = ["Sample Book", "Free Preview"]
 # keep_logs_days = 30
 
 [templates]
-# Override default templates (Tera syntax)
+# Override default templates (Tera 2 syntax, see Template syntax below)
 # file_template = "..."
 # highlight_template = "..."
 filename_template = "{{authors_last_names}}-{{title}}"
@@ -171,6 +171,10 @@ Highlight layout and colours are set here too (see [Output format](#output-forma
 ### Template filters
 
 - `{{ publication_date | dateformat(format="%B %Y") }}` — format date strings; parses `January 1, 2020`, `2024-03-15`, and `2024` formats. Falls back to the original string if parsing fails.
+
+### Template syntax
+
+Custom `file_template` and `highlight_template` are [Tera](https://keats.github.io/tera/) 2 templates (since 0.5.0). Most Tera 1 templates work unchanged, but some filters were removed or renamed, `truncate` needs `length`, and macros are gone: see Tera's [migration guide](https://github.com/Keats/tera/blob/master/MIGRATION.md). `flint check-config` names anything it can't parse or render.
 
 ## Demo mode
 

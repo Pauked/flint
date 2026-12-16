@@ -1,5 +1,3 @@
-use std::collections::HashMap;
-
 use anyhow::{Context, Result};
 use jiff::civil::DateTime;
 use tera::Tera;
@@ -337,44 +335,43 @@ pub fn render_file(
     Ok(cleaned.into_owned())
 }
 
-/// Custom Tera filter for date formatting.
-/// Tries parsing common date formats and reformats with the given `format` argument.
-/// Falls back to the original string if parsing fails.
-fn dateformat(
-    value: &tera::Value,
-    args: &HashMap<String, tera::Value>,
-) -> tera::Result<tera::Value> {
-    let input = value
-        .as_str()
-        .ok_or_else(|| tera::Error::msg("dateformat: expected a string value"))?;
+/// Custom Tera filter for date formatting: `{{ d | dateformat(format="%B %Y") }}`.
+fn dateformat(value: &str, kwargs: tera::Kwargs, _: &tera::State) -> tera::TeraResult<String> {
+    let fmt = kwargs.get::<&str>("format")?.unwrap_or(DEFAULT_DATE_FORMAT);
+    reformat_date(value, fmt).map_err(tera::Error::message)
+}
 
+const DEFAULT_DATE_FORMAT: &str = "%Y-%m-%d";
+
+/// Parse `input` in one of the date shapes Amazon gives and write it with `fmt`.
+/// Input that is not a date passes through unchanged.
+fn reformat_date(input: &str, fmt: &str) -> std::result::Result<String, String> {
     if input.is_empty() {
-        return Ok(tera::Value::String(String::new()));
+        return Ok(String::new());
     }
 
-    let fmt = args
-        .get("format")
-        .and_then(|v| v.as_str())
-        .unwrap_or("%Y-%m-%d");
-
-    // Try common date formats
     let parsed = ["%B %d, %Y", "%Y-%m-%d", "%Y"]
         .into_iter()
         .find_map(|format| crate::dates::parse(format, input));
 
     match parsed {
         Some(date) => crate::dates::format(fmt, date)
-            .map(tera::Value::String)
-            .map_err(|e| tera::Error::msg(format!("dateformat: bad format {fmt:?}: {e}"))),
-        None => Ok(tera::Value::String(input.to_string())),
+            .map_err(|e| format!("dateformat: bad format {fmt:?}: {e}")),
+        None => Ok(input.to_string()),
     }
+}
+
+/// An empty Tera with Flint's filters registered. Tera 2 checks filters when a
+/// template is added, so they must be in place first.
+fn tera_with_filters() -> Tera {
+    let mut tera = Tera::default();
+    tera.register_filter("dateformat", dateformat);
+    tera
 }
 
 /// Build a Tera instance with default or custom templates loaded.
 pub fn build_tera(options: &RenderOptions) -> Result<Tera> {
-    let mut tera = Tera::default();
-
-    tera.register_filter("dateformat", dateformat);
+    let mut tera = tera_with_filters();
 
     tera.add_raw_template(
         "book.tera",
@@ -403,7 +400,7 @@ pub fn render_single_highlight(
     book: &Book,
     options: &RenderOptions,
 ) -> Result<String> {
-    let mut tera = Tera::default();
+    let mut tera = tera_with_filters();
     tera.add_raw_template("highlight.tera", options.highlight_template_source())
         .context("Failed to parse highlight template")?;
 
@@ -414,53 +411,63 @@ pub fn render_single_highlight(
 mod tests {
     use super::*;
     use crate::models::BookMetadata;
-    use std::collections::HashMap;
 
-    #[test]
-    fn test_dateformat_filter_full_date() {
-        let value = tera::Value::String("January 1, 2020".to_string());
-        let mut args = HashMap::new();
-        args.insert(
-            "format".to_string(),
-            tera::Value::String("%Y-%m-%d".to_string()),
-        );
-        let result = dateformat(&value, &args).unwrap();
-        assert_eq!(result.as_str().unwrap(), "2020-01-01");
-    }
-
-    #[test]
-    fn test_dateformat_filter_iso() {
-        let value = tera::Value::String("2024-03-15".to_string());
-        let mut args = HashMap::new();
-        args.insert(
-            "format".to_string(),
-            tera::Value::String("%B %Y".to_string()),
-        );
-        let result = dateformat(&value, &args).unwrap();
-        assert_eq!(result.as_str().unwrap(), "March 2024");
-    }
-
-    #[test]
-    fn test_dateformat_filter_passthrough() {
-        let value = tera::Value::String("not a date".to_string());
-        let args = HashMap::new();
-        let result = dateformat(&value, &args).unwrap();
-        assert_eq!(result.as_str().unwrap(), "not a date");
-    }
-
-    #[test]
-    fn test_dateformat_filter_in_template() {
+    fn render_with_dateformat(template: &str, date: &str) -> Result<String> {
         let mut tera = Tera::default();
         tera.register_filter("dateformat", dateformat);
-        tera.add_raw_template(
-            "test",
-            r#"{{ publication_date | dateformat(format="%B %Y") }}"#,
-        )
-        .unwrap();
+        tera.add_raw_template("test", template)?;
         let mut ctx = tera::Context::new();
-        ctx.insert("publication_date", "January 1, 2020");
-        let result = tera.render("test", &ctx).unwrap();
-        assert_eq!(result, "January 2020");
+        ctx.insert("publication_date", date);
+        Ok(tera.render("test", &ctx)?)
+    }
+
+    #[test]
+    fn dateformat_filter_formats_in_a_template() -> Result<()> {
+        let template = r#"{{ publication_date | dateformat(format="%B %Y") }}"#;
+        assert_eq!(
+            render_with_dateformat(template, "January 1, 2020")?,
+            "January 2020"
+        );
+        assert_eq!(
+            render_with_dateformat(template, "2024-03-15")?,
+            "March 2024"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn dateformat_filter_defaults_to_iso_and_passes_non_dates_through() -> Result<()> {
+        let template = "{{ publication_date | dateformat }}";
+        assert_eq!(
+            render_with_dateformat(template, "January 1, 2020")?,
+            "2020-01-01"
+        );
+        assert_eq!(
+            render_with_dateformat(template, "not a date")?,
+            "not a date"
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn a_custom_highlight_template_can_use_dateformat_when_syncing_new_highlights() -> Result<()> {
+        let options = RenderOptions {
+            highlight_template: Some("{{ text | dateformat }} {{ block_ref }}"),
+            ..RenderOptions::default()
+        };
+        let highlight = Highlight {
+            text: Some("not a date".to_string()),
+            ..sample_highlight()
+        };
+        let rendered = render_single_highlight(&highlight, &sample_book(), &options)?;
+        assert!(rendered.starts_with("not a date ^ref-"), "{rendered}");
+        Ok(())
+    }
+
+    #[test]
+    fn dateformat_filter_reports_a_bad_format_as_a_render_error() {
+        let template = r#"{{ publication_date | dateformat(format="%H:%M") }}"#;
+        assert!(render_with_dateformat(template, "2024-03-05").is_err());
     }
 
     fn sample_book() -> Book {
@@ -530,17 +537,12 @@ mod tests {
         Ok(())
     }
 
-    fn reformat(input: &str, format: Option<&str>) -> tera::Result<String> {
-        let args = format
-            .map(|f| ("format".to_string(), tera::Value::String(f.to_string())))
-            .into_iter()
-            .collect();
-        let value = dateformat(&tera::Value::String(input.to_string()), &args)?;
-        Ok(value.as_str().unwrap_or_default().to_string())
+    fn reformat(input: &str, format: Option<&str>) -> std::result::Result<String, String> {
+        reformat_date(input, format.unwrap_or(DEFAULT_DATE_FORMAT))
     }
 
     #[test]
-    fn dateformat_reads_the_inputs_it_always_has() -> tera::Result<()> {
+    fn dateformat_reads_the_inputs_it_always_has() -> std::result::Result<(), String> {
         for (input, expected) in [
             ("January 1, 2020", "2020-01-01"),
             ("January 01, 2020", "2020-01-01"),
@@ -560,7 +562,7 @@ mod tests {
     }
 
     #[test]
-    fn dateformat_writes_every_date_specifier_as_before() -> tera::Result<()> {
+    fn dateformat_writes_every_date_specifier_as_before() -> std::result::Result<(), String> {
         for (format, expected) in [
             ("%Y-%m-%d", "2024-03-05"),
             ("%B %Y", "March 2024"),
