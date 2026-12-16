@@ -1,6 +1,6 @@
 [package]
 name = "flint"
-version = "0.4.6"
+version = "0.4.7"
 edition = "2024"
 description = "Sync Kindle highlights to Obsidian"
 authors = ["Paul Healey"]
@@ -12,7 +12,7 @@ serde = { version = "1.0", features = ["derive"] }
 serde_norway = "0.9"
 toml = "1"
 reqwest = { version = "0.13", features = ["cookies", "blocking", "json"] }
-scraper = "0.25"
+scraper = "0.29"
 headless_chrome = "1.0"
 tera = "1.20"
 regex = "1.11"

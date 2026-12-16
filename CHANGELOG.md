@@ -2,6 +2,12 @@
 
 All notable changes to this project will be documented in this file.
 
+## [0.4.7] - 2026-12-15
+
+### Changed
+
+- scraper 0.25 → 0.29; no change to scraped output
+
 ## [0.4.6] - 2026-12-15
 
 ### Changed
