@@ -1,12 +1,13 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use anyhow::{Context, Result};
+use anyhow::Result;
 use jiff::civil::DateTime;
-use log::{debug, error, info, warn};
+use log::{debug, info, warn};
 use serde_json::json;
 
 use crate::config::EmailConfig;
+use crate::email_retry::{self, Failure};
 
 const RESEND_API_URL: &str = "https://api.resend.com/emails";
 const HTTP_REQUEST_TIMEOUT_SECS: u64 = 30;
@@ -111,35 +112,40 @@ pub fn send_sync_email(config: &EmailConfig, report: &SyncReport) -> Result<()> 
     debug!("Email from: {}, to: {}", config.from, config.to);
     debug!("Email subject: {subject}");
 
-    let start_time = std::time::Instant::now();
     info!("Sending email via Resend...");
+    email_retry::with_retries(&email_retry::WAITS, |key| {
+        post(
+            &client,
+            RESEND_API_URL,
+            &config.resend_api_key,
+            &payload,
+            key,
+        )
+    })?;
+    info!("Email sent successfully");
+    Ok(())
+}
 
+/// One POST to Resend.
+fn post(
+    client: &reqwest::blocking::Client,
+    url: &str,
+    api_key: &str,
+    payload: &serde_json::Value,
+    idempotency_key: &str,
+) -> Result<(), Failure> {
     let response = client
-        .post(RESEND_API_URL)
-        .header("Authorization", format!("Bearer {}", config.resend_api_key))
-        .header("Content-Type", "application/json")
-        .json(&payload)
-        .send()
-        .with_context(|| {
-            let elapsed = start_time.elapsed();
-            format!(
-                "Email HTTP request failed after {:.1}s",
-                elapsed.as_secs_f64()
-            )
-        })?;
-
-    let elapsed = start_time.elapsed();
-
-    if response.status().is_success() {
-        info!("Email sent successfully ({:.1}s)", elapsed.as_secs_f64());
+        .post(url)
+        .bearer_auth(api_key)
+        .header("Idempotency-Key", idempotency_key)
+        .json(payload)
+        .send()?;
+    let status = response.status();
+    let body = response.text()?;
+    if status.is_success() {
         Ok(())
     } else {
-        let status = response.status();
-        let error_text = response
-            .text()
-            .unwrap_or_else(|e| format!("Failed to read error response: {e}"));
-        error!("Failed to send email: {status}: {error_text}");
-        anyhow::bail!("Resend API error {status}: {error_text}")
+        Err(Failure::Refused { status, body })
     }
 }
 
@@ -423,6 +429,9 @@ fn html_escape(input: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::io::{BufRead, BufReader, Read, Write};
+    use std::net::TcpListener;
+
     fn make_time() -> DateTime {
         jiff::civil::date(2026, 3, 15).at(10, 30, 0, 0)
     }
@@ -797,5 +806,61 @@ mod tests {
         let text = generate_plain_text(&make_up_to_date_report());
         assert!(text.contains("Synced: 0 books"));
         assert!(!text.contains("Books:"));
+    }
+
+    /// A stand-in for Resend that gives `replies` in order, one connection
+    /// each, then returns the idempotency keys it was sent.
+    fn stand_in(
+        replies: &'static [&'static str],
+    ) -> Result<(String, std::thread::JoinHandle<Result<Vec<String>>>)> {
+        let listener = TcpListener::bind("127.0.0.1:0")?;
+        let url = format!("http://{}/emails", listener.local_addr()?);
+        let server = std::thread::spawn(move || {
+            replies
+                .iter()
+                .map(|status| {
+                    let (mut stream, _) = listener.accept()?;
+                    let mut reader = BufReader::new(stream.try_clone()?);
+                    let (mut key, mut length) = (String::new(), 0);
+                    loop {
+                        let mut line = String::new();
+                        reader.read_line(&mut line)?;
+                        match line.trim_end().split_once(": ") {
+                            Some((name, value)) if name.eq_ignore_ascii_case("idempotency-key") => {
+                                key = value.to_string();
+                            }
+                            Some((name, value)) if name.eq_ignore_ascii_case("content-length") => {
+                                length = value.parse()?;
+                            }
+                            None if line.trim_end().is_empty() => break,
+                            _ => {}
+                        }
+                    }
+                    reader.read_exact(&mut vec![0; length])?;
+                    write!(
+                        stream,
+                        "HTTP/1.1 {status}\r\ncontent-length: 2\r\nconnection: close\r\n\r\n{{}}"
+                    )?;
+                    Ok(key)
+                })
+                .collect()
+        });
+        Ok((url, server))
+    }
+
+    #[test]
+    fn a_failed_email_is_sent_again_with_the_same_key() -> Result<()> {
+        let (url, server) = stand_in(&["503 Service Unavailable", "200 OK"])?;
+        let client = reqwest::blocking::Client::new();
+        email_retry::with_retries(&[Duration::ZERO; 2], |key| {
+            post(&client, &url, "test-key", &json!({}), key)
+        })?;
+        let keys = server
+            .join()
+            .map_err(|_| anyhow::anyhow!("the stand-in server panicked"))??;
+        assert_eq!(keys.len(), 2);
+        assert!(!keys[0].is_empty());
+        assert_eq!(keys[0], keys[1]);
+        Ok(())
     }
 }

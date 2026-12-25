@@ -3,6 +3,7 @@ mod config;
 mod dates;
 mod demo;
 mod email;
+mod email_retry;
 mod log_config;
 mod models;
 mod renderer;

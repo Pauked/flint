@@ -101,7 +101,7 @@ from = "flint@yourdomain.com"
 resend_api_key = "re_xxx..."
 ```
 
-Then pass `--email` to any sync command. The email includes sync stats, per-book details, the log file path, and the flint version. Email failures are logged as warnings and never affect the sync exit code.
+Then pass `--email` to any sync command. The email includes sync stats, per-book details, the log file path, and the flint version. A send that fails in passing (no connection, a fault at Resend) is tried again, up to three attempts; after that, email failures are logged as warnings and never affect the sync exit code.
 
 <img src="docs/images/flint-email.png" alt="A sync report email: four books and 13 highlights synced, then each book with its author and highlight count" width="560">
 
