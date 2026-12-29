@@ -26,3 +26,6 @@ jiff = "1"
 [profile.dev]
 # Line tables keep backtraces readable; full debug info makes target/ huge.
 debug = "line-tables-only"
+
+[lints.rust]
+unsafe_code = "forbid"
